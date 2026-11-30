@@ -2,7 +2,7 @@
 
 Agents claim a fix works. How do you prove it?
 
-A green chat reply is not proof. This demo makes an AI SDK coding agent edit a failing Vitest pricing fixture inside a [Vercel Sandbox](https://vercel.com/docs/vercel-sandbox). When the agent submits a structured claim, a **fresh** sandbox the agent never touched re-checks the change with the original fixture, the agent diff, and held-out tests. The run writes a **receipt** (claim vs proof) and a downloadable **evidence pack** in Vercel Blob.
+A green chat reply is not proof. This demo makes an AI SDK coding agent edit a failing Vitest pricing fixture inside a [Vercel Sandbox](https://vercel.com/docs/vercel-sandbox). When the agent submits a structured claim, a **fresh** sandbox the agent never touched re-checks the change with the original fixture, the agent diff, and held-out tests. The run writes a **receipt** (claim vs proof) and a downloadable **evidence pack** (Blob when configured; local disk as a fallback).
 
 **Live:** [sandbox-verified-agent-dobriendev-3232s-projects.vercel.app](https://sandbox-verified-agent-dobriendev-3232s-projects.vercel.app)
 
@@ -22,7 +22,7 @@ Chat UIs collapse the answer into confidence. This template separates **the agen
 2. Runs an AI SDK `ToolLoopAgent` (`runCommand`, `readFile`, `writeFile`, required `submitClaim`).
 3. Starts a **second** sandbox from the pristine fixture, applies only the agent’s `pricing.ts` diff, and runs the full Vitest suite (including held-out tests).
 4. Renders a receipt with verdict, claim vs proof, commands, diff, and model/token totals.
-5. Writes an evidence pack to Blob **before** disposing sandboxes.
+5. Writes an evidence pack **before** disposing sandboxes (Blob when `BLOB_READ_WRITE_TOKEN` is set; otherwise `./data/receipts` on that instance).
 
 LLM calls stay on the Next.js host via AI Gateway. The sandbox never receives Gateway credentials. While the agent works, sandbox egress is deny-all (npm is allowed only during install).
 
@@ -61,7 +61,7 @@ flowchart LR
 
   Claim --> Receipt[Receipt]
   Suite --> Receipt
-  Receipt --> Pack[Evidence pack in Blob]
+  Receipt --> Pack[Evidence pack]
   Pack -->|then dispose| Cleanup[Sandbox cleanup log]
 ```
 
@@ -165,10 +165,11 @@ Confirm the id exists at https://ai-gateway.vercel.sh/v1/models.
 
 ## Cleanup guarantees
 
-1. The evidence pack is written to Blob **before** sandbox or snapshot cleanup.
-2. This demo does **not** create filesystem snapshots for proof. The pack (with sha256 manifest) is the retained record.
-3. After a successful pack write, agent and verify sandboxes are disposed (`deleteOrphanSnapshots`). The receipt stores a cleanup log.
-4. If the pack write fails, orphan snapshot deletion is **skipped**. The sandbox session is stopped only, and `evidence.status` is recorded as failed so proof is not silently wiped.
+1. Sandbox or snapshot cleanup runs only after `saveEvidencePack` reports success.
+2. Success means Blob write when `BLOB_READ_WRITE_TOKEN` is set. If Blob is missing or the upload fails, the same call can still succeed by writing to `./data/receipts` on that instance. That local path is fine for `npm run dev`. On a deployed multi-instance host it is **not** durable across functions, so connect Blob for Production.
+3. This demo does **not** create filesystem snapshots for proof. The pack (with sha256 manifest) is the retained record.
+4. After a successful pack write, agent and verify sandboxes are disposed (`deleteOrphanSnapshots`). The receipt stores a cleanup log.
+5. If both Blob and local writes fail, orphan snapshot deletion is **skipped**. The sandbox session is stopped only, and `evidence.status` is recorded as failed so proof is not silently wiped.
 
 Download the pack from the receipt page (**Download evidence**) or `GET /api/receipt/<id>/evidence`.
 
