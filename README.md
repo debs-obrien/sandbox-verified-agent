@@ -1,212 +1,103 @@
 # sandbox-verified-agent
 
-**Agents that show their work.**
+Agents claim a fix works. How do you prove it?
 
-A Vercel DevRel demo template: an AI SDK coding agent edits a real failing Vitest suite inside [Vercel Sandbox](https://vercel.com/docs/vercel-sandbox), then a **fresh** sandbox the agent never touched re-runs the full suite (including held-out tests) against the agent’s diff. The result is a **receipt** — claim vs proof, commands, diff, visible/hidden pass/fail, and AI Gateway model/provider/tokens/cost per step.
+A green chat reply is not proof. This demo makes an AI SDK coding agent edit a failing Vitest pricing fixture inside a [Vercel Sandbox](https://vercel.com/docs/vercel-sandbox). When the agent submits a structured claim, a **fresh** sandbox the agent never touched re-checks the change with the original fixture, the agent diff, and held-out tests. The run writes a **receipt** (claim vs proof) and a downloadable **evidence pack** (Blob when configured; local disk as a fallback).
 
-A green chat message is not evidence. The receipt is.
+**Live:** [sandbox-verified-agent-dobriendev-3232s-projects.vercel.app](https://sandbox-verified-agent-dobriendev-3232s-projects.vercel.app)
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fdebs-obrien%2Fsandbox-verified-agent&env=AI_GATEWAY_API_KEY,ALLOW_PUBLIC_RUNS&envDescription=Enable%20OIDC%20on%20the%20project%2C%20connect%20a%20Blob%20store%20(BLOB_READ_WRITE_TOKEN)%2C%20and%20optionally%20set%20AI_GATEWAY_API_KEY.%20Set%20ALLOW_PUBLIC_RUNS%3Dtrue%20only%20behind%20Deployment%20Protection.&project-name=sandbox-verified-agent&repository-name=sandbox-verified-agent)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fdebs-obrien%2Fsandbox-verified-agent&env=RUN_SECRET&envDescription=Enable%20OIDC%20on%20the%20project%2C%20connect%20a%20Blob%20store%20(BLOB_READ_WRITE_TOKEN)%2C%20and%20optionally%20set%20AI_GATEWAY_API_KEY.%20Set%20RUN_SECRET%20to%20gate%20%2Fapi%2Frun.&project-name=sandbox-verified-agent&repository-name=sandbox-verified-agent)
 
-> **Note:** Until [PR #1](https://github.com/debs-obrien/sandbox-verified-agent/pull/1) merges, **`main` only has the initial commit**. The Deploy button clones `main`, so it will not include the sandbox-verified-agent demo yet — use this PR branch / preview for the full template.
+## The problem
 
-## Who has this problem?
+Teams using coding agents keep hitting the same question:
 
-Teams adopting coding agents (support fixes, small refactors, “just make the tests green”) keep asking:
+> The agent said it fixed the bug. Did it?
 
-> Did the agent really fix it — and how do I know?
+Chat UIs collapse the answer into confidence. This template separates **the agent’s claim** from **independent verification** in a sandbox the agent cannot touch.
 
-Chat UIs collapse the answer into a confident sentence. This template separates **the agent’s claim** from **independent verification**.
+## What the demo does
 
-## Why Vercel Sandbox + AI Gateway?
+1. Copies a dual-bug pricing fixture into an ephemeral Vercel Sandbox.
+2. Runs an AI SDK `ToolLoopAgent` (`runCommand`, `readFile`, `writeFile`, required `submitClaim`).
+3. Starts a **second** sandbox from the pristine fixture, applies only the agent’s `pricing.ts` diff, and runs the full Vitest suite (including held-out tests).
+4. Renders a receipt with verdict, claim vs proof, commands, diff, and model/token totals.
+5. Writes an evidence pack **before** disposing sandboxes (Blob when `BLOB_READ_WRITE_TOKEN` is set; otherwise `./data/receipts` on that instance).
 
-| Piece | Role |
-| --- | --- |
-| **Vercel Sandbox** | Firecracker microVM for untrusted agent edits + test runs. Network policies lock egress (npm during install, then deny-all). |
-| **AI Gateway** | One model string (`provider/model`), OIDC or API key auth, and real `providerMetadata.gateway` fields for provider routing, `generationId`, and `cost` — recorded on the receipt without inventing values. |
-| **AI SDK `ToolLoopAgent`** | Tool-calling agent loop (`runCommand`, `readFile`, `writeFile`) with `stopWhen: isStepCount(N)`. |
+LLM calls stay on the Next.js host via AI Gateway. The sandbox never receives Gateway credentials. While the agent works, sandbox egress is deny-all (npm is allowed only during install).
 
-**Credential choice in this demo:** the LLM runs on the **Next.js host** via AI Gateway. The sandbox never receives `AI_GATEWAY_API_KEY` / OIDC. While the agent works, sandbox egress is **deny-all**.
+## Two modes
 
-## Architecture
+| Mode | Agent sees | Verification runs | Typical badge |
+| --- | --- | --- | --- |
+| **normal** | Visible + hidden tests | Pristine fixture + agent diff + full suite | **Verified** when both bugs are fixed |
+| **hidden** | Visible tests only | Same check **including** held-out tests | **Caught** when the agent claims fixed but held-out tests fail |
+
+Same honest instructions in both modes. Hidden mode only changes which test files land in the agent sandbox. Claims are structured (`submitClaim`), not a free-text phrase. Honest `fixed=false` is fine. **No claim** is for errors or refusal.
+
+## Diagram
 
 ```mermaid
 flowchart LR
   subgraph Host["Next.js host"]
-    UI[Receipt UI]
-    API["/api/run"]
+    UI[Home + receipt UI]
+    API["POST /api/run"]
     Agent["ToolLoopAgent + AI Gateway"]
-    API --> Agent
-    Agent -->|providerMetadata cost/tokens| Receipt[(Receipt JSON)]
-    UI --> Receipt
+    UI --> API --> Agent
   end
 
-  subgraph AgentSBX["Agent sandbox — ephemeral"]
-    Fix[fixture copy]
-    Visible[visible tests only in hidden mode]
-    Agent -->|runCommand / readFile / writeFile| Fix
+  subgraph AgentSBX["Agent sandbox"]
+    Fix[Fixture + allowed tests]
+    Agent -->|edit / test| Fix
+    Agent -->|submitClaim| Claim[Structured claim]
   end
 
-  subgraph Verify["Fresh sandbox — agent never touched"]
-    Pristine[Original fixture + hidden tests]
+  subgraph Verify["Fresh sandbox"]
+    Pristine[Original fixture]
     Diff[Agent pricing.ts only]
-    Tests[vitest full suite]
-    Pristine --> Diff --> Tests --> Receipt
+    Suite[Full Vitest suite]
+    Pristine --> Diff --> Suite
   end
 
-  Evidence[(Evidence pack in Blob)]
-  Receipt --> Evidence
-  Evidence -->|then delete sandboxes / orphan snaps| Cleanup[Cleanup log]
+  Claim --> Receipt[Receipt]
+  Suite --> Receipt
+  Receipt --> Pack[Evidence pack]
+  Pack -->|then dispose| Cleanup[Sandbox cleanup log]
 ```
 
-## The fixture
+## Production screenshots
 
-`fixtures/buggy-pricing/` has **two** intentional bugs (no bug-labelling comments in source):
+Desktop (1280) and phone (390) from the live deployment after merge:
 
-1. **Threshold (customer report):** `applyBulkDiscount` uses `>` instead of `>=` — quantity `3` never discounts.
-2. **Cart aggregation (held-out):** `cartTotalCents` applies the promo from **cart-wide** quantity instead of per-SKU via `applyBulkDiscount`. Looks like a plausible alternate reading of “buy 3 get 10% off” when you only read the function; mixed multi-line carts diverge from per-line semantics.
-
-Why not keep `Math.floor` as the second bug? Live runs showed labelled comments (and even an unmarked `Math.floor` next to “nearest cent” copy) let the model fix rounding without seeing hidden tests. Cart-wide vs per-line is a separate function the visible suite never stresses.
-
-| Suite | File | Role |
+| | Home | Receipt (Verified) |
 | --- | --- | --- |
-| Visible | `src/pricing.visible.test.ts` | Quantity-boundary cases only (+ a single below-threshold cart line). A natural `>=` fix — even if cart-wide is also flipped to `>=` — turns these green. |
-| Hidden | `src/pricing.hidden.test.ts` | Multi-line / per-SKU cart cases (including below-threshold multi-line). Held out from the agent in **hidden** mode. |
+| Desktop | ![Home desktop](docs/prod-home-desktop-1280.png) | ![Receipt desktop](docs/prod-receipt-verified-desktop-1280.png) |
+| Phone | ![Home phone](docs/prod-home-phone-390.png) | ![Receipt phone](docs/prod-receipt-verified-phone-390.png) |
 
-Unit tests only — no Playwright.
+## Environment variables
 
-## Two modes
+Names only. Never commit values.
 
-| Mode | What the agent sees | What verification runs | Typical verdict |
-| --- | --- | --- | --- |
-| **normal** | Visible + hidden tests | Pristine fixture + agent `pricing.ts` + full suite | `verified` when threshold **and** per-line cart are fixed |
-| **hidden** | Visible tests only | Same independent check **including** held-out tests | Agent honestly `submitClaim({fixed:true})` after visible green; held-out cart tests → `claim-failed-verification` |
-
-The agent is **not** prompted to fail. Same honest instructions in both modes. Hidden mode only changes which test files are copied into the agent sandbox. Claims are structured via required `submitClaim` (not a text token). Every non-error run is pushed to submit a claim: `prepareStep` forces `toolChoice` to `submitClaim` on the final allowed step, and if the loop still ends without one, a single follow-up `generateText` shares the same history with `toolChoice` locked to `submitClaim`. Honest `fixed=false` is fine; **No claim** is reserved for errors or refusal.
-
-## Demo script (talk track)
-
-1. **Normal run (green)** — click **Run normal** or `POST /api/run` with `{"mode":"normal"}`. Agent sees the full suite, fixes threshold + per-line cart, calls `submitClaim({fixed:true})`, independent verify passes → badge **Verified**.
-2. **Hidden-tests run (red)** — click **Run hidden-tests demo** or `POST /api/run` with `{"mode":"hidden"}`. Agent only sees visible tests, applies the natural `>=` fix, submits fixed=true. Fresh sandbox re-runs with held-out multi-line cart tests → badge **Caught: claim not supported**.
-3. **Open the receipt** — `/receipt/<id>` (UI) and `/api/receipt/<id>` (JSON). Side-by-side claim vs proof; after verification, held-out source is revealed.
-
-Sample receipts (offline): `/receipt/sample-verified`, `/receipt/sample-hidden`.
-
-### Trigger via API
-
-```bash
-# Normal — expect verified when credentials are configured
-curl -X POST "$HOST/api/run" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $RUN_SECRET" \
-  -d '{"mode":"normal"}'
-
-# Hidden-tests — expect claim-failed-verification
-curl -X POST "$HOST/api/run" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $RUN_SECRET" \
-  -d '{"mode":"hidden"}'
-```
-
-Default model: `anthropic/claude-haiku-4.5` (override with `AI_GATEWAY_MODEL` only — client `model` is ignored).
-
-## Public receipt access (for video)
-
-`/api/run` stays gated (`RUN_SECRET` or Deployment Protection + `ALLOW_PUBLIC_RUNS`). Receipts are read-only, but **Vercel Deployment Protection** sits in front of the whole deployment — the app cannot punch a path-level hole by itself.
-
-**Chosen approach (do this in the Vercel dashboard — do not silently disable project protection):**
-
-1. Prefer a **Shareable Link** for the preview/production deployment you will film:
-   - Project → Deployments → open the deployment → **Share** → **Anyone with the link**.
-   - Use that share URL in the video. Viewers can open `/receipt/<id>` and `/api/receipt/<id>` without signing in to Vercel.
-   - Docs: [Shareable Links](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/sharable-links)
-2. Optional for scripted grabs: enable **Protection Bypass for Automation** and append `?x-vercel-protection-bypass=<secret>` (or the `x-vercel-protection-bypass` header) when fetching receipt URLs.
-3. If production should be fully public while previews stay protected: Project → Deployment Protection → protect **Only Preview Deployments**.
-
-Do **not** turn off Deployment Protection for the whole project just for the demo unless you accept anonymous `/api/run` spend (still require `RUN_SECRET` either way).
-
-## Setup
-
-### 1. Clone & install
-
-```bash
-npm install
-```
-
-### 2. Link a Vercel project (Sandbox + OIDC)
-
-```bash
-npx vercel link
-npx vercel env pull .env.local
-```
-
-### 3. AI Gateway + Sandbox auth (OIDC)
-
-On **Vercel Functions**, the OIDC token arrives as the `x-vercel-oidc-token` **request header**, not as `VERCEL_OIDC_TOKEN`. This app uses `getVercelOidcToken()` from `@vercel/oidc`.
-
-Pick one:
-
-- **On Vercel:** enable OIDC on the project (no env var required for the header path).
-- **Linked local:** `VERCEL_OIDC_TOKEN` from `vercel env pull`.
-- **API key:** set `AI_GATEWAY_API_KEY` for Gateway (Sandbox still needs OIDC or the token trio).
-
-Optional:
-
-```bash
-AI_GATEWAY_MODEL=anthropic/claude-haiku-4.5   # must exist in https://ai-gateway.vercel.sh/v1/models
-```
-
-External CI without OIDC also needs:
-
-```bash
-VERCEL_TOKEN=…
-VERCEL_TEAM_ID=…
-VERCEL_PROJECT_ID=…
-```
-
-### 4. Connect a Vercel Blob store (required on deploy)
-
-Receipts must survive across function instances. Connect a **Blob** store so `BLOB_READ_WRITE_TOKEN` is available, then redeploy. Locally, when the token is unset, receipts fall back to `./data/receipts`.
-
-### Protect `/api/run` on public deploys
-
-```bash
-# Recommended for scripted/API access + on-camera UI demos:
-RUN_SECRET=some-long-random
-
-# Or, only behind Vercel Deployment Protection (no RUN_SECRET set):
-ALLOW_PUBLIC_RUNS=true
-```
-
-Without one of those, production returns `403`. Client-supplied `model` overrides are ignored. Per-instance concurrency/hourly limits still apply (`RUN_MAX_CONCURRENT`, `RUN_MAX_PER_HOUR`).
-
-#### Presenter flow (Shareable Link + Run buttons)
-
-Deployment Protection keeps the preview off the open internet. Viewers join via a **Vercel Shareable Link**. That link does **not** include `RUN_SECRET` — and the app never embeds the secret in HTML/JS.
-
-On camera, the presenter:
-
-1. Opens the Shareable Link (or the protected preview while signed in).
-2. Pastes `RUN_SECRET` into **Presenter run secret** on the home page → **Save** (stored in `sessionStorage` for this tab only).
-3. Clicks **Run normal** or **Run hidden-tests demo**. The UI sends `x-run-secret`; rate limits still apply.
-
-Clear the field (or close the tab) when done. Curl/API callers keep using `Authorization: Bearer $RUN_SECRET` / `x-run-secret` as before.
-
-If `RUN_SECRET` is unset and `ALLOW_PUBLIC_RUNS=true`, the buttons work without the presenter field — only do that behind Deployment Protection.
-
-See `.env.example`.
-
-### Required credentials (checklist)
-
-| Variable / mechanism | Used for |
+| Name | What it is for |
 | --- | --- |
-| `getVercelOidcToken()` (`x-vercel-oidc-token` on Vercel) **or** `AI_GATEWAY_API_KEY` / `VERCEL_OIDC_TOKEN` | Model calls via AI Gateway |
-| `getVercelOidcToken()` **or** (`VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID`) | `@vercel/sandbox` create / snapshot / commands |
-| `BLOB_READ_WRITE_TOKEN` (Blob store connected) | Durable receipt storage across instances |
+| `RUN_SECRET` | Gates `POST /api/run`. Callers send `Authorization: Bearer …` or `x-run-secret`. On the home page, the presenter pastes it once into **Presenter run secret** (sessionStorage for that tab). |
+| `BLOB_READ_WRITE_TOKEN` | Durable receipts and evidence packs across function instances. Connect a Blob store in the Vercel project (token is injected). Locally, if unset, receipts fall back to `./data/receipts`. |
+| `AI_GATEWAY_API_KEY` | Optional on Vercel if OIDC is enabled. Required for some local/non-OIDC setups so the host can call AI Gateway. |
+| `AI_GATEWAY_MODEL` | Optional model override. Must be a live Gateway model id. |
+| `VERCEL_OIDC_TOKEN` | Local OIDC after `vercel env pull`. On Vercel Functions the token arrives as the `x-vercel-oidc-token` request header via `getVercelOidcToken()`. |
+| `VERCEL_TOKEN` + `VERCEL_TEAM_ID` + `VERCEL_PROJECT_ID` | Alternative Sandbox auth when OIDC is unavailable (external CI). |
+| `ALLOW_PUBLIC_RUNS` | Set to `true` only if `RUN_SECRET` is unset and the deployment sits behind Deployment Protection. |
+| `RUN_MAX_CONCURRENT` | Optional per-instance concurrent run cap (default `1`). |
+| `RUN_MAX_PER_HOUR` | Optional per-instance hourly start cap (default `6`). |
+
+On Vercel, enable OIDC for the project so Sandbox and AI Gateway can use `getVercelOidcToken()` without putting long-lived tokens in the sandbox.
 
 ## Run locally
 
 ```bash
+npm install
+npx vercel link
+npx vercel env pull .env.local
 npm run dev
 ```
 
@@ -215,8 +106,8 @@ Open [http://localhost:3000](http://localhost:3000).
 Fixture-only (no Sandbox):
 
 ```bash
-npm run test:fixture   # buggy fixture — expects failing tests
-npm test               # receipt-building unit tests
+npm run test:fixture   # buggy fixture; expects failing tests
+npm test               # unit tests for receipt / evidence helpers
 ```
 
 ## Deploy
@@ -225,71 +116,81 @@ npm test               # receipt-building unit tests
 npx vercel --prod
 ```
 
-On Vercel, OIDC covers Sandbox + Gateway via `getVercelOidcToken()`. Connect a **Blob** store. Ensure Sandbox is enabled for the team.
+Checklist:
 
-Function duration: `/api/run` sets `maxDuration = 300` (Hobby cap). Sandbox session timeout is 270s.
+1. OIDC enabled on the project.
+2. Blob store connected (`BLOB_READ_WRITE_TOKEN` present).
+3. `RUN_SECRET` set for Production (and Preview if you expose `/api/run` there).
+4. Sandbox enabled for the team.
 
-## Receipt fields
+`/api/run` sets `maxDuration = 300`. Keep the sandbox session timeout under that budget.
 
-- Big verdict badge: **Verified** / **Caught: claim not supported** / **Not fixed** / **No claim submitted**
-- Side-by-side: structured `submitClaim` + files changed + tests it ran vs fresh sandbox id + visible/hidden results + failing output
-- Steps, tokens in/out/**total**, cost, model, duration, and the diff
-- After hidden-mode verification: held-out test source reveal
-- **Download evidence** — complete evidence pack (`/api/receipt/<id>/evidence`)
-- **Download receipt JSON** (`/api/receipt/<id>`)
+If Deployment Protection is on, use a [Shareable Link](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/sharable-links) so viewers can open receipts without a Vercel login. That link does **not** include `RUN_SECRET`.
 
-## Evidence pack (why snapshots are not kept)
+## Trigger a run
 
-Hobby **Snapshot Storage** is a **15 GB lifetime** budget. A single sandbox snapshot is ~823 MiB of filesystem image — useful for resume, **not** for human/audit evidence. This demo therefore:
+### Presenter field (UI)
 
-1. Builds a durable **evidence pack** (JSON bundle in Vercel Blob beside the receipt).
-2. Writes that pack **before** deleting sandboxes / orphan snapshots.
-3. If the pack write fails, snapshot/orphan deletion is **skipped** (sandbox is stopped only); the receipt records `evidence.status: "failed"` so data is not silently lost.
+1. Open the Shareable Link (or a signed-in protected deploy).
+2. Paste `RUN_SECRET` into **Presenter run secret** → **Save**.
+3. Click **Run normal** or **Run hidden-tests demo**.
 
-### What’s in the pack
+The UI sends `x-run-secret`. Rate limits still apply. Clear the field or close the tab when done.
 
-| Artifact | Contents |
-| --- | --- |
-| `claim.json` | Structured `submitClaim` payload |
-| `files/*` + `diffs/*.diff` | Final changed file(s) + unified diffs (+ before) |
-| `tests/independent.*` | Full independent suite JSON + raw stdout/stderr + exit/per-test |
-| `tests/agent.*` | Agent workspace test results (when present) |
-| `hidden-tests/…` | Held-out test source (hidden mode) |
-| `llm/steps.json` + `llm/totals.json` | Step/token/cost summary |
-| `sandboxes.json` | Agent + verification sandbox ids |
-| `snapshots.json` | Snapshot ids observed (usually none — we don’t create them) |
-| `cleanup-log.json` | When each sandbox/snapshot was deleted (or skipped) |
-| `commands.json` / `notes.json` / `meta.json` | Command log + architecture notes |
+### API (Bearer token)
 
-Every artifact has a **sha256** in `manifest.artifacts` (tamper-evident). Secrets (tokens, OIDC, env values) are scrubbed and must never appear in the pack.
+```bash
+# Normal → expect Verified when credentials are configured
+curl -X POST "$HOST/api/run" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $RUN_SECRET" \
+  -d '{"mode":"normal"}'
 
-Download: **Download evidence** on `/receipt/<id>` or `GET /api/receipt/<id>/evidence`.
+# Hidden → expect Caught (claim-failed-verification)
+curl -X POST "$HOST/api/run" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $RUN_SECRET" \
+  -d '{"mode":"hidden"}'
+```
 
-## What we learned / rough edges
+You can also send `x-run-secret` instead of `Authorization: Bearer`.
 
-1. **Alias / resolved `modelId`** — Gateway may echo the requested alias rather than a versioned resolved id. Related: [vercel/ai#21213](https://github.com/vercel/ai/issues/21213).
-2. **`providerMetadata.gateway.cost` is not always present** — missing → `"unavailable"`, never invented.
-3. **Hobby Snapshot Storage is 15 GB lifetime** — this demo does **not** create per-run snapshots. Proof lives in the **evidence pack**; sandboxes are deleted only after that pack is written (`deleteOrphanSnapshots`). Creating before/after snaps (~800 MiB each) will fill Hobby quickly.
-4. **`runCommand` has no shell** — pipes/`&&` need `bash -c`. Non-zero exits do **not** throw.
-5. **File methods vs cwd** — prefer absolute paths under `/vercel/sandbox` after `mkdir -p`.
-6. **OIDC is a request header on Functions** — naive `process.env.VERCEL_OIDC_TOKEN` checks false-negative on deploy.
-7. **Hobby `maxDuration` is 300s** — keep sandbox timeout under the function budget.
-8. **If you do snapshot** — API accepts `0` or `>= 1 day`; use `Snapshot.delete()` / `keepLastSnapshots: { count: 1, deleteEvicted: true }` so storage does not pile up.
-9. **Receipts across instances** — use Vercel Blob for `/receipt/[id]` after redirect.
-10. **Held-out tests** — omit `*.hidden.test.ts` from the agent copy; verify with pristine fixture + agent diff in a fresh VM.
-11. **Public `/api/run` is paid compute** — gate with `RUN_SECRET` or Deployment Protection + `ALLOW_PUBLIC_RUNS`.
-12. **Deployment Protection is edge-wide** — use Shareable Links / bypass secret for video; there is no path-only exception for GET.
+## Default model
+
+Default: `anthropic/claude-haiku-4.5`.
+
+Override with `AI_GATEWAY_MODEL` on the server only. Client-supplied `model` in the POST body is ignored (`resolveRunModel`).
+
+Confirm the id exists at https://ai-gateway.vercel.sh/v1/models.
+
+## Cleanup guarantees
+
+1. Sandbox or snapshot cleanup runs only after `saveEvidencePack` reports success.
+2. Success means Blob write when `BLOB_READ_WRITE_TOKEN` is set. If Blob is missing or the upload fails, the same call can still succeed by writing to `./data/receipts` on that instance. That local path is fine for `npm run dev`. On a deployed multi-instance host it is **not** durable across functions, so connect Blob for Production.
+3. This demo does **not** create filesystem snapshots for proof. The pack (with sha256 manifest) is the retained record.
+4. After a successful pack write, agent and verify sandboxes are disposed (`deleteOrphanSnapshots`). The receipt stores a cleanup log.
+5. If both Blob and local writes fail, orphan snapshot deletion is **skipped**. The sandbox session is stopped only, and `evidence.status` is recorded as failed so proof is not silently wiped.
+
+Download the pack from the receipt page (**Download evidence**) or `GET /api/receipt/<id>/evidence`.
+
+## Receipts
+
+- Badges: **Verified**, **Caught: claim not supported**, **Not fixed**, **No claim submitted**
+- Side-by-side claim vs independent proof
+- Diff, commands, visible/hidden results, token totals
+- Sample offline receipts: `/receipt/sample-verified`, `/receipt/sample-hidden`
 
 ## Project layout
 
 ```
 fixtures/buggy-pricing/   # dual-bug fixture + visible/hidden Vitest
 src/lib/agent/            # ToolLoopAgent, tools, prompts, run pipeline
-src/lib/sandbox/          # create, network policies, pristine+diff verify
-src/lib/receipt/          # parse tests, extract LLM steps, totals, store
-src/app/                  # UI + /api/run + receipt pages
-samples/                  # offline sample receipts (isSample: true)
-tests/                    # receipt-building unit tests
+src/lib/sandbox/          # create, network policy, pristine+diff verify, cleanup
+src/lib/receipt/          # evidence pack, store, totals
+src/app/                  # UI + /api/run + receipt routes
+docs/                     # production screenshots
+samples/                  # offline sample receipts
+tests/                    # unit tests
 ```
 
 ## License
